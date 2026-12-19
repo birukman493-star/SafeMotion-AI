@@ -7,14 +7,29 @@ import jwt
 JWT_SECRET = os.getenv("JWT_SECRET", "change-this-secret-before-deploying")
 JWT_ALGO = "HS256"
 TOKEN_HOURS = 12
+MAX_PASSWORD_BYTES = 72
+
+
+def validate_password_bytes(password: str) -> None:
+    if len(password.encode("utf-8")) > MAX_PASSWORD_BYTES:
+        raise ValueError("Password must be 72 bytes or fewer.")
 
 
 def hash_password(password: str) -> str:
-    return bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
+    validate_password_bytes(password)
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
 def verify_password(password: str, password_hash: str) -> bool:
-    return bcrypt.checkpw(password.encode(), password_hash.encode())
+    if not password or not password_hash:
+        return False
+    password_bytes = password.encode("utf-8")
+    if len(password_bytes) > MAX_PASSWORD_BYTES:
+        return False
+    try:
+        return bcrypt.checkpw(password_bytes, password_hash.encode("utf-8"))
+    except (ValueError, TypeError):
+        return False
 
 
 def create_access_token(user_id: int, role: str) -> str:

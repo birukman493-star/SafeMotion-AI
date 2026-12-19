@@ -1,7 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
 
-const WS_BASE = import.meta.env.VITE_WS_URL || 'ws://127.0.0.1:8000/api/ws/monitor';
 const RETRY_MS = 2000;
+
+function getWsBase() {
+  if (import.meta.env.VITE_WS_URL) return import.meta.env.VITE_WS_URL;
+  const apiUrl = import.meta.env.VITE_API_URL;
+  if (apiUrl && /^https?:\/\//i.test(apiUrl)) {
+    return `${apiUrl.replace(/^http/i, 'ws').replace(/\/+$/, '')}/ws/monitor`;
+  }
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/api/ws/monitor`;
+}
+
+function readToken() {
+  try {
+    return localStorage.getItem('token');
+  } catch {
+    return null;
+  }
+}
 
 // Connects to the live monitor feed for one patient and keeps the latest
 // status in state. Reconnects automatically if the connection drops.
@@ -20,7 +37,7 @@ export default function useLiveMonitor(patientId = null) {
     closedByUsRef.current = false;
 
     const connect = () => {
-      const token = localStorage.getItem('token');
+      const token = readToken();
       if (!token) {
         setError('Not logged in.');
         return;
@@ -29,7 +46,7 @@ export default function useLiveMonitor(patientId = null) {
       const params = new URLSearchParams({ token });
       if (patientId) params.set('patient_id', String(patientId));
 
-      const ws = new WebSocket(`${WS_BASE}?${params.toString()}`);
+      const ws = new WebSocket(`${getWsBase()}?${params.toString()}`);
       socketRef.current = ws;
 
       ws.onopen = () => {
@@ -38,7 +55,12 @@ export default function useLiveMonitor(patientId = null) {
       };
 
       ws.onmessage = (event) => {
-        const message = JSON.parse(event.data);
+        let message;
+        try {
+          message = JSON.parse(event.data);
+        } catch {
+          return;
+        }
 
         if (message.type === 'event' && message.event === 'fall_detected') {
           setFallEvent({ ...message, received_at: Date.now() });

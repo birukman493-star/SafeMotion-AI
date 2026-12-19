@@ -8,7 +8,7 @@ export default function ProtectedRoute({ role, children }) {
   if (!user) return <Navigate to="/login" replace />;
 
   // Logged in with a different role: send them to their own dashboard
-  if (user.role !== role) return <Navigate to={ROLE_HOME[user.role]} replace />;
+  if (user.role !== role) return <Navigate to={ROLE_HOME[user.role] || '/'} replace />;
 
   return children;
 }

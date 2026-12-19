@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 from app.database.db import get_connection, get_setting, set_setting
 from app.routes.auth_routes import require_role
-from app.services.auth_service import hash_password
+from app.services.auth_service import hash_password, validate_password_bytes
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -206,10 +206,14 @@ def create_user(data: UserCreateIn, admin: dict = Depends(require_role("admin"))
     # Admins can always create users, even when public registration is off
     email = _email(data.email)
     role = _role(data.role)
+    try:
+        validate_password_bytes(data.password)
+    except ValueError as err:
+        raise HTTPException(400, str(err))
 
     conn = get_connection()
     try:
-        if conn.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
+        if conn.execute("SELECT 1 FROM users WHERE LOWER(email) = ?", (email,)).fetchone():
             raise HTTPException(409, "An account with this email already exists.")
 
         cur = conn.execute(
@@ -277,7 +281,7 @@ def update_user(user_id: int, data: UserUpdateIn, admin: dict = Depends(require_
         if data.email is not None:
             email = _email(data.email)
             clash = conn.execute(
-                "SELECT 1 FROM users WHERE email = ? AND id <> ?", (email, user_id)
+                "SELECT 1 FROM users WHERE LOWER(email) = ? AND id <> ?", (email, user_id)
             ).fetchone()
             if clash:
                 raise HTTPException(409, "Another account already uses this email.")
@@ -290,6 +294,10 @@ def update_user(user_id: int, data: UserUpdateIn, admin: dict = Depends(require_
             changes["is_active"] = 1 if data.is_active else 0
 
         if data.password:
+            try:
+                validate_password_bytes(data.password)
+            except ValueError as err:
+                raise HTTPException(400, str(err))
             changes["password_hash"] = hash_password(data.password)
 
         new_role = changes.get("role", target["role"])

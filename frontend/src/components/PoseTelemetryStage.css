@@ -438,11 +438,31 @@
 }
 
 /* Small screens */
-@media (max-width: 600px) {
-  .pose-chip-status { font-size: 11px; }
-  .pose-card { width: 52%; top: 24%; padding: 10px 12px; }
-  .pose-metrics { font-size: 12px; }
-  .pose-foot { padding-top: 24px; }
+@media (max-width: 640px) {
+  .pose-stage {
+    aspect-ratio: auto;
+    min-height: 390px;
+  }
+  .pose-chip {
+    font-size: 11px;
+    padding: 5px 10px;
+  }
+  .pose-chip-label { top: 12px; left: 12px; }
+  .pose-chip-status { top: 46px; left: 12px; right: auto; }
+  .pose-orb {
+    top: 53%;
+    left: 6%;
+    width: 66%;
+    max-width: 240px;
+  }
+  .pose-card {
+    right: -38%;
+    top: 24%;
+    width: 72%;
+    padding: 10px 12px;
+  }
+  .pose-metrics { font-size: 11.5px; }
+  .pose-foot { padding: 24px 14px 14px; }
 }
 
 /* Visitors who ask for less motion see the stage still */

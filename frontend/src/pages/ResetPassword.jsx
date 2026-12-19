@@ -9,6 +9,7 @@ export default function ResetPassword() {
 
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -18,6 +19,10 @@ export default function ResetPassword() {
 
     if (password.length < 8) {
       setError('Password must be at least 8 characters.');
+      return;
+    }
+    if (new TextEncoder().encode(password).length > 72) {
+      setError('Password must be 72 bytes or fewer.');
       return;
     }
     if (password !== confirm) {
@@ -55,21 +60,33 @@ export default function ResetPassword() {
           <form onSubmit={submit}>
             <div className="field">
               <label htmlFor="rp-password">New password</label>
-              <input
-                id="rp-password"
-                type="password"
-                placeholder="Min. 8 characters"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-              />
+              <div className="auth-pw-wrap">
+                <input
+                  id="rp-password"
+                  type={showPassword ? 'text' : 'password'}
+                  placeholder="Min. 8 characters"
+                  autoComplete="new-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                />
+                <button
+                  type="button"
+                  className="auth-pw-toggle"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                >
+                  {showPassword ? 'Hide' : 'Show'}
+                </button>
+              </div>
             </div>
 
             <div className="field">
               <label htmlFor="rp-confirm">Confirm new password</label>
               <input
                 id="rp-confirm"
-                type="password"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="new-password"
                 value={confirm}
                 onChange={(e) => setConfirm(e.target.value)}
                 required

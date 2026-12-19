@@ -42,6 +42,10 @@ body.dark {
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
 
+html, body {
+  overflow-x: clip;
+}
+
 body {
   background: var(--bg);
   color: var(--text);

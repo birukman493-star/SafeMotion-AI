@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 # Database and routes
 from app.database.db import init_db
+from app.services.monitor_service import monitor
 from app.routes.auth_routes import router as auth_router
 from app.routes.dashboard_routes import router as dashboard_router
 from app.routes.admin_routes import router as admin_router
@@ -13,6 +14,9 @@ from app.routes.monitor_routes import router as monitor_router
 from app.routes.live_routes import router as live_router
 from app.routes.assistance_routes import router as assistance_router
 from app.routes.speech_routes import router as speech_router
+from app.routes.patient_routes import router as patient_router
+from app.routes.caregiver_routes import router as caregiver_router
+from app.routes.contact_routes import router as contact_router
 
 # Vision modules
 from app.vision.camera import Camera
@@ -28,15 +32,27 @@ app = FastAPI(title="SafeMotion AI")
 
 # Allowed websites that can call the API. Locally: http://localhost:5173.
 # On Render, set ALLOWED_ORIGINS to your frontend address.
+raw_allowed_origins = os.getenv("ALLOWED_ORIGINS", "")
 allowed_origins = [
     origin.strip()
-    for origin in os.getenv("ALLOWED_ORIGINS", "http://localhost:5173").split(",")
+    for origin in (
+        raw_allowed_origins or "http://localhost:5173,http://127.0.0.1:5173"
+    ).split(",")
     if origin.strip()
 ]
+
+# When ALLOWED_ORIGINS is not explicitly configured (local dev), allow local and LAN
+# origins so desktop, tablet, and mobile browsers on the same network can log in.
+local_origin_regex = (
+    None
+    if raw_allowed_origins.strip()
+    else r"^https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$"
+)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
+    allow_origin_regex=local_origin_regex,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -48,6 +64,11 @@ def startup():
     init_db()
 
 
+@app.on_event("shutdown")
+def shutdown():
+    monitor.stop()
+
+
 app.include_router(auth_router)
 app.include_router(dashboard_router)
 app.include_router(admin_router)
@@ -55,6 +76,9 @@ app.include_router(monitor_router)
 app.include_router(live_router)
 app.include_router(assistance_router)
 app.include_router(speech_router)
+app.include_router(patient_router)
+app.include_router(caregiver_router)
+app.include_router(contact_router)
 
 
 # =====================================

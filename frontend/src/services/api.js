@@ -1,24 +1,64 @@
-const BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api';
+const BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
+const PUBLIC_AUTH_PATHS = new Set([
+  '/auth/login',
+  '/auth/register',
+  '/auth/forgot-password',
+  '/auth/reset-password',
+  '/auth/registration-status',
+]);
+
+function readToken() {
+  try {
+    return localStorage.getItem('token');
+  } catch {
+    return null;
+  }
+}
+
+function extractErrorMessage(data, fallback) {
+  if (typeof data?.detail === 'string' && data.detail) return data.detail;
+  if (Array.isArray(data?.detail) && data.detail.length > 0) {
+    const first = data.detail[0];
+    if (typeof first?.msg === 'string') return first.msg;
+  }
+  return fallback;
+}
 
 async function request(path, { method = 'GET', body } = {}) {
   const headers = { 'Content-Type': 'application/json' };
-  const token = localStorage.getItem('token');
+  const token = readToken();
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  const res = await fetch(`${BASE_URL}${path}`, {
-    method,
-    headers,
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  let res;
+  try {
+    res = await fetch(`${BASE_URL}${path}`, {
+      method,
+      headers,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw new Error('Unable to reach the server. Check your connection and try again.');
+  }
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(typeof data.detail === 'string' ? data.detail : 'Request failed.');
+    if (res.status === 401 && token && !PUBLIC_AUTH_PATHS.has(path)) {
+      window.dispatchEvent(new CustomEvent('safemotion:unauthorized'));
+    }
+    const fallback =
+      res.status === 502 || res.status === 503 || res.status === 504
+        ? 'Backend server is not responding. Make sure the backend server is running.'
+        : 'Request failed.';
+    const error = new Error(extractErrorMessage(data, fallback));
+    error.status = res.status;
+    throw error;
   }
   return data;
 }
 
 // Auth
+export const getRegistrationStatus = () => request('/auth/registration-status');
+
 export const register = (payload) =>
   request('/auth/register', { method: 'POST', body: payload });
 
@@ -42,17 +82,21 @@ export const savePhone = (phone) =>
   request('/profile/phone', { method: 'PUT', body: { phone } });
 export const savePlace = (placeLabel) =>
   request('/profile/place', { method: 'PUT', body: { place_label: placeLabel } });
+export const updateName = (fullName) =>
+  request('/profile/name', { method: 'PUT', body: { full_name: fullName } });
 
 // Patient: monitoring
 export const startMonitoring = (position) =>
   request('/monitor/start', { method: 'POST', body: position || {} });
 export const stopMonitoring = () => request('/monitor/stop', { method: 'POST' });
 export const getMyFalls = () => request('/patient/falls');
+export const getPatientSummary = () => request('/patient/summary');
+export const getPatientActivity = (days = 7) => request(`/patient/activity?days=${days}`);
 
 // Patient: live camera view.
 // Reads the MJPEG stream with the login header and calls onFrame(blob) for each frame.
 export async function streamPreviewFrames(onFrame, signal) {
-  const token = localStorage.getItem('token');
+  const token = readToken();
 
   const res = await fetch(`${BASE_URL}/monitor/stream.mjpeg`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -126,6 +170,10 @@ export const getLatestAssistance = () =>
 export const getAssignedPatients = () => request('/caregiver/patients');
 export const getPatientFalls = (patientId) =>
   request(`/caregiver/patients/${patientId}/falls`);
+export const getCaregiverAlerts = (limit = 200) =>
+  request(`/caregiver/alerts?limit=${limit}`);
+export const getCaregiverActivity = (patientId, days = 7) =>
+  request(`/caregiver/patients/${patientId}/activity?days=${days}`);
 export const acknowledgeFall = (fallId) =>
   request(`/caregiver/falls/${fallId}/acknowledge`, { method: 'POST' });
 export const getCaregiverContacts = () => request('/caregiver/contacts');
@@ -154,7 +202,7 @@ export const getAdminPatientActivity = (days = 7) =>
   request(`/admin/patients/activity?days=${days}`);
 export const getAdminFalls = (limit = 30) => request(`/admin/falls?limit=${limit}`);
 
-// Admin: assignments (existing routes)
+// Admin: assignments
 export const getAssignments = () => request('/admin/assignments');
 export const createAssignment = (caregiverId, patientId) =>
   request('/admin/assignments', {
@@ -162,9 +210,13 @@ export const createAssignment = (caregiverId, patientId) =>
     body: { caregiver_id: caregiverId, patient_id: patientId },
   });
 
+// Contact form (public)
+export const sendContact = (payload) =>
+  request('/contact', { method: 'POST', body: payload });
+
 // Speech (offline Amharic and Afaan Oromo voices, generated on the server)
 export async function getSpeechAudio(language, kind) {
-  const token = localStorage.getItem('token');
+  const token = readToken();
   const params = new URLSearchParams({ language, kind });
 
   const res = await fetch(`${BASE_URL}/speak?${params.toString()}`, {

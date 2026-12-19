@@ -47,6 +47,21 @@ function initials(name) {
     .join('');
 }
 
+function downloadCsv(filename, headers, rows) {
+  const escapeCell = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+  const csv = [
+    headers.map(escapeCell).join(','),
+    ...rows.map((row) => row.map(escapeCell).join(',')),
+  ].join('\r\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
 function StatCard({ icon, tone, label, value, note }) {
   return (
     <section className="glass adm-stat-card">
@@ -62,9 +77,14 @@ function StatCard({ icon, tone, label, value, note }) {
   );
 }
 
-function FallTable({ rows }) {
+function FallTable({ rows, emptyText = 'No fall alerts recorded yet.' }) {
   if (rows.length === 0) {
-    return <p className="adm-empty">No fall alerts recorded yet.</p>;
+    return (
+      <div className="adm-empty-box">
+        <Icon name="shield" size={22} />
+        <p>{emptyText}</p>
+      </div>
+    );
   }
 
   return (
@@ -73,8 +93,8 @@ function FallTable({ rows }) {
         <thead>
           <tr>
             <th>Patient</th>
-            <th>Type</th>
-            <th>Time</th>
+            <th>Event type</th>
+            <th>Detected</th>
             <th>Place</th>
             <th>Status</th>
           </tr>
@@ -82,12 +102,18 @@ function FallTable({ rows }) {
         <tbody>
           {rows.map((fall) => (
             <tr key={fall.id}>
-              <td>{fall.patient_name}</td>
-              <td>{fall.fall_type}</td>
-              <td>{formatTime(fall.detected_at)}</td>
+              <td>
+                <div className="adm-user-cell">
+                  <span className="adm-row-avatar">{initials(fall.patient_name)}</span>
+                  <b>{fall.patient_name}</b>
+                </div>
+              </td>
+              <td><span className="ad-role">{fall.fall_type}</span></td>
+              <td className="muted ad-small">{formatTime(fall.detected_at)}</td>
               <td>{fall.place_label || <span className="muted">—</span>}</td>
               <td>
                 <span className={`adm-badge ${fall.acknowledged_at ? 'ok' : 'alert'}`}>
+                  <span className="adm-status-dot" />
                   {fall.acknowledged_at ? 'Acknowledged' : 'Open'}
                 </span>
               </td>
@@ -235,10 +261,11 @@ function ViewModal({ detail, onClose }) {
 }
 
 export default function AdminDashboard() {
-  const { user, logout } = useAuth();
+  const { user, logout, updateUser } = useAuth();
   const navigate = useNavigate();
 
   const [section, setSection] = useState('overview');
+  const [menuOpen, setMenuOpen] = useState(false);
   const [overview, setOverview] = useState(null);
   const [users, setUsers] = useState([]);
   const [assignments, setAssignments] = useState([]);
@@ -250,6 +277,9 @@ export default function AdminDashboard() {
   const [activityRows, setActivityRows] = useState([]);
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('all');
+  const [fallSearch, setFallSearch] = useState('');
+  const [fallFilter, setFallFilter] = useState('all');
+  const [showPw, setShowPw] = useState(false);
   const [modal, setModal] = useState(null);
   const [assignForm, setAssignForm] = useState({ caregiver_id: '', patient_id: '' });
   const [pwForm, setPwForm] = useState({ password: '', confirm: '' });
@@ -322,12 +352,31 @@ export default function AdminDashboard() {
   }, [activityRows]);
 
   const maxDayMinutes = Math.max(1, ...activityByDay.map((day) => day.total));
+  const stateTotals = useMemo(() => {
+    const totals = Object.fromEntries(STATES.map((s) => [s, 0]));
+    activityRows.forEach((row) => {
+      if (totals[row.state] !== undefined) totals[row.state] += Number(row.minutes || 0);
+    });
+    return totals;
+  }, [activityRows]);
+  const totalActivityMinutes = Object.values(stateTotals).reduce((sum, v) => sum + v, 0);
+  const maxStateMinutes = Math.max(1, ...Object.values(stateTotals));
+  const activityFallsTotal = patientActivity.reduce((sum, p) => sum + Number(p.falls || 0), 0);
   const dailyFalls = overview?.daily_falls ?? [];
   const maxFalls = Math.max(1, ...dailyFalls.map((day) => day.count));
   const roleCount = overview?.users_by_role || {};
   const monitoredPatients = users.filter((u) => u.role === 'patient' && u.monitoring);
   const caregiverOptions = users.filter((u) => u.role === 'caregiver' && u.is_active);
   const patientOptions = users.filter((u) => u.role === 'patient' && u.is_active);
+  const openFallsCount = falls.filter((f) => !f.acknowledged_at).length;
+  const acknowledgedFallsCount = falls.length - openFallsCount;
+  const visibleFalls = falls.filter((f) => {
+    const matchesStatus =
+      fallFilter === 'all' ||
+      (fallFilter === 'open' ? !f.acknowledged_at : Boolean(f.acknowledged_at));
+    const text = `${f.patient_name} ${f.fall_type} ${f.place_label || ''}`.toLowerCase();
+    return matchesStatus && text.includes(fallSearch.trim().toLowerCase());
+  });
 
   const visibleUsers = users.filter((u) => {
     const matchesRole = roleFilter === 'all' || u.role === roleFilter;
@@ -398,7 +447,12 @@ export default function AdminDashboard() {
         is_active: form.is_active,
       };
       if (form.password) payload.password = form.password;
-      ok = await run(() => api.updateAdminUser(modal.user.id, payload), 'User updated.');
+      ok = await run(async () => {
+        const saved = await api.updateAdminUser(modal.user.id, payload);
+        if (modal.user.id === user.id) {
+          updateUser({ full_name: saved.full_name, email: saved.email });
+        }
+      }, 'User updated.');
     }
     if (ok) setModal(null);
   };
@@ -431,6 +485,52 @@ export default function AdminDashboard() {
     }, 'Password updated.');
   };
 
+  const exportUsersCsv = () => {
+    downloadCsv(
+      'safemotion-users.csv',
+      ['Name', 'Email', 'Role', 'Active', 'Monitoring'],
+      visibleUsers.map((u) => [
+        u.full_name,
+        u.email,
+        u.role,
+        u.is_active ? 'Yes' : 'No',
+        u.role === 'patient' ? (u.monitoring ? 'Monitoring' : 'Idle') : '',
+      ])
+    );
+  };
+
+  const exportFallsCsv = () => {
+    downloadCsv(
+      'safemotion-fall-alerts.csv',
+      ['Patient', 'Type', 'Detected At', 'Place', 'Status'],
+      visibleFalls.map((f) => [
+        f.patient_name,
+        f.fall_type,
+        formatTime(f.detected_at),
+        f.place_label || '',
+        f.acknowledged_at ? 'Acknowledged' : 'Open',
+      ])
+    );
+  };
+
+  const exportActivityCsv = () => {
+    downloadCsv(
+      `safemotion-patient-activity-${activityDays}d.csv`,
+      ['Patient', 'Email', 'Walking (min)', 'Sitting (min)', 'Resting (min)', 'Lying (min)', 'Sleeping (min)', 'Falls', 'Last Fall'],
+      patientActivity.map((p) => [
+        p.full_name,
+        p.email,
+        minutesText(p.walking_min),
+        minutesText(p.sitting_min),
+        minutesText(p.resting_min),
+        minutesText(p.lying_min),
+        minutesText(p.sleeping_min),
+        p.falls,
+        p.last_fall_at ? formatTime(p.last_fall_at) : '',
+      ])
+    );
+  };
+
   const handleLogout = () => {
     logout();
     navigate('/login', { replace: true });
@@ -440,35 +540,80 @@ export default function AdminDashboard() {
 
   return (
     <div className="ad adm">
-      <aside className="ad-side">
-        <div className="logo ad-logo">SafeMotion <span>AI</span></div>
-
-        {SECTIONS.map((item) => (
+      <aside className={`ad-side ${menuOpen ? 'open' : ''}`}>
+        <div className="dash-side-head">
+          <div className="logo ad-logo">SafeMotion <span>AI</span></div>
           <button
-            key={item.id}
-            className={`ad-link ${section === item.id ? 'on' : ''}`}
-            onClick={() => setSection(item.id)}
+            type="button"
+            className="dash-menu-btn"
+            onClick={() => setMenuOpen((v) => !v)}
+            aria-expanded={menuOpen}
+            aria-label={menuOpen ? 'Close menu' : 'Open menu'}
           >
-            <Icon name={item.icon} size={18} />
-            {item.label}
+            <Icon name={menuOpen ? 'x' : 'list'} size={20} />
+            {openFallsCount > 0 && <span className="dash-menu-badge">{openFallsCount}</span>}
           </button>
-        ))}
+        </div>
 
-        <button className="ad-link ad-link-bottom" onClick={handleLogout}>
-          <Icon name="logout" size={18} />
-          Log out
-        </button>
+        <div className="dash-side-drawer">
+          <p className="adm-nav-label">Management</p>
+
+          {SECTIONS.map((item) => (
+            <button
+              key={item.id}
+              className={`ad-link ${section === item.id ? 'on' : ''}`}
+              onClick={() => {
+                setSection(item.id);
+                setMenuOpen(false);
+              }}
+            >
+              <Icon name={item.icon} size={18} />
+              <span>{item.label}</span>
+              {item.id === 'users' && users.length > 0 && (
+                <span className="adm-link-count">{users.length}</span>
+              )}
+              {item.id === 'falls' && openFallsCount > 0 && (
+                <span className="adm-link-count alert">{openFallsCount}</span>
+              )}
+            </button>
+          ))}
+
+          <div className="adm-side-foot">
+            <div className="adm-side-user">
+              <span className="adm-side-avatar">{initials(user.full_name)}</span>
+              <div>
+                <b>{user.full_name}</b>
+                <span>Administrator</span>
+              </div>
+            </div>
+            <button
+              className="ad-link"
+              onClick={() => {
+                setMenuOpen(false);
+                handleLogout();
+              }}
+            >
+              <Icon name="logout" size={18} />
+              Log out
+            </button>
+          </div>
+        </div>
       </aside>
 
       <main className="ad-main">
-        <div className="ad-top">
+        <header className="adm-header">
           <div>
             <p className="eyebrow">Administrator</p>
             <h2 className="ad-title">{sectionLabel}</h2>
             <p className="muted ad-small">Signed in as {user.full_name}</p>
           </div>
-          <ThemeToggle />
-        </div>
+          <div className="adm-header-actions">
+            <span className="pill">
+              <span className="dot" /> Live sync
+            </span>
+            <ThemeToggle />
+          </div>
+        </header>
 
         {notice && <p className="adm-notice ok">{notice}</p>}
         {error && <p className="adm-notice err">{error}</p>}
@@ -509,7 +654,15 @@ export default function AdminDashboard() {
 
             <div className="ad-grid2">
               <section className="glass adm-card">
-                <h3 className="ad-card-title">Falls, last 7 days</h3>
+                <div className="adm-card-head">
+                  <div>
+                    <h3 className="ad-card-title">Falls, last 7 days</h3>
+                    <p className="muted ad-small">Daily confirmed fall events</p>
+                  </div>
+                  <span className={`adm-badge ${overview?.falls_week > 0 ? 'alert' : 'ok'}`}>
+                    {overview?.falls_week ?? 0} this week
+                  </span>
+                </div>
                 <div className="ad-bars">
                   {dailyFalls.map((day) => (
                     <div className="ad-bar-col" key={day.date} title={`${day.count} falls`}>
@@ -530,7 +683,15 @@ export default function AdminDashboard() {
               </section>
 
               <section className="glass adm-card">
-                <h3 className="ad-card-title">Monitoring now</h3>
+                <div className="adm-card-head">
+                  <div>
+                    <h3 className="ad-card-title">Monitoring now</h3>
+                    <p className="muted ad-small">Active patient camera sessions</p>
+                  </div>
+                  <span className={`adm-badge ${monitoredPatients.length > 0 ? 'ok' : 'off'}`}>
+                    {monitoredPatients.length} active
+                  </span>
+                </div>
                 {monitoredPatients.length === 0 && (
                   <p className="adm-empty">No patient is being monitored right now.</p>
                 )}
@@ -555,10 +716,26 @@ export default function AdminDashboard() {
             </div>
 
             <section className="glass adm-card">
-              <div className="ad-top" style={{ marginBottom: 12 }}>
-                <h3 className="ad-card-title" style={{ margin: 0 }}>Quick actions</h3>
+              <div className="adm-card-head">
+                <div>
+                  <h3 className="ad-card-title">Recent fall alerts</h3>
+                  <p className="muted ad-small">Latest 5 events across all patients</p>
+                </div>
+                <button className="btn btn-sm" onClick={() => setSection('falls')}>
+                  View all
+                </button>
               </div>
-              <div className="adm-toolbar">
+              <FallTable rows={falls.slice(0, 5)} />
+            </section>
+
+            <section className="glass adm-card">
+              <div className="adm-card-head">
+                <div>
+                  <h3 className="ad-card-title">Quick actions</h3>
+                  <p className="muted ad-small">Common administrative shortcuts</p>
+                </div>
+              </div>
+              <div className="adm-quick-grid">
                 <button className="btn btn-sm btn-primary" onClick={() => setModal({ mode: 'create' })}>
                   <Icon name="plus" size={16} /> New user
                 </button>
@@ -580,6 +757,22 @@ export default function AdminDashboard() {
         {section === 'users' && (
           <>
             <section className="glass adm-card">
+              <div className="adm-card-head">
+                <div>
+                  <h3 className="ad-card-title">User directory</h3>
+                  <p className="muted ad-small">
+                    Showing {visibleUsers.length} of {users.length} accounts
+                  </p>
+                </div>
+                <div className="adm-header-actions">
+                  <button className="btn btn-sm" onClick={exportUsersCsv} disabled={visibleUsers.length === 0}>
+                    Export CSV
+                  </button>
+                  <button className="btn btn-sm btn-primary" onClick={() => setModal({ mode: 'create' })}>
+                    <Icon name="plus" size={16} /> New user
+                  </button>
+                </div>
+              </div>
               <div className="adm-toolbar">
                 <div className="adm-search">
                   <Icon name="search" size={16} />
@@ -599,9 +792,6 @@ export default function AdminDashboard() {
                     <option key={role} value={role}>{role}</option>
                   ))}
                 </select>
-                <button className="btn btn-sm btn-primary" onClick={() => setModal({ mode: 'create' })}>
-                  <Icon name="plus" size={16} /> New user
-                </button>
               </div>
 
               <div className="ad-table-wrap">
@@ -683,7 +873,13 @@ export default function AdminDashboard() {
             </section>
 
             <section className="glass adm-card">
-              <h3 className="ad-card-title">Assign caregiver to patient</h3>
+              <div className="adm-card-head">
+                <div>
+                  <h3 className="ad-card-title">Assign caregiver to patient</h3>
+                  <p className="muted ad-small">Link active caregivers with the patients they monitor</p>
+                </div>
+                <span className="adm-badge ok">{assignments.length} assigned</span>
+              </div>
               <form className="ad-form" onSubmit={assign}>
                 <div className="field">
                   <label htmlFor="as-caregiver">Caregiver</label>
@@ -748,184 +944,420 @@ export default function AdminDashboard() {
         {/* ---------- ACTIVITY ---------- */}
         {section === 'activity' && (
           <>
-            <section className="glass adm-card">
-              <div className="adm-toolbar" style={{ justifyContent: 'space-between' }}>
-                <h3 className="ad-card-title" style={{ margin: 0 }}>Daily activity (minutes)</h3>
-                <div className="adm-toolbar" style={{ margin: 0 }}>
-                  {[7, 14, 30].map((days) => (
-                    <button
-                      key={days}
-                      className={`btn btn-sm ${activityDays === days ? 'btn-primary' : ''}`}
-                      onClick={() => setActivityDays(days)}
-                    >
-                      {days} days
-                    </button>
-                  ))}
+            <div className="adm-fall-summary">
+              <div className="glass adm-mini-stat">
+                <div className="adm-tile blue"><Icon name="activity" size={20} /></div>
+                <div>
+                  <strong>{minutesText(totalActivityMinutes)} min</strong>
+                  <span>Total recorded ({activityDays}d)</span>
                 </div>
               </div>
-
-              <div className="adm-legend">
-                {STATES.map((state) => (
-                  <span key={state}>
-                    <i style={{ background: STATE_COLOR[state] }} />
-                    {state}
-                  </span>
-                ))}
+              <div className="glass adm-mini-stat">
+                <div className="adm-tile mint"><Icon name="clock" size={20} /></div>
+                <div>
+                  <strong>{activityByDay.length}</strong>
+                  <span>Active days with data</span>
+                </div>
               </div>
+              <div className="glass adm-mini-stat">
+                <div className="adm-tile rose"><Icon name="alert" size={20} /></div>
+                <div>
+                  <strong>{activityFallsTotal}</strong>
+                  <span>Falls in last {activityDays} days</span>
+                </div>
+              </div>
+            </div>
 
-              {activityByDay.length === 0 ? (
-                <p className="adm-empty">
-                  No activity recorded yet. Activity appears here while a patient is being monitored.
-                </p>
-              ) : (
-                <div className="adm-stack-chart">
-                  {activityByDay.map((day) => (
-                    <div className="adm-stack-col" key={day.date} title={day.date}>
-                      <div
-                        className="adm-stack"
-                        style={{ height: `${(day.total / maxDayMinutes) * 100}%` }}
+            <div className="adm-activity-grid">
+              <section className="glass adm-card">
+                <div className="adm-card-head">
+                  <div>
+                    <h3 className="ad-card-title">Daily activity</h3>
+                    <p className="muted ad-small">Stacked minutes recorded by posture state</p>
+                  </div>
+                  <div className="adm-filter-pills" role="tablist" aria-label="Activity date range">
+                    {[7, 14, 30].map((days) => (
+                      <button
+                        key={days}
+                        type="button"
+                        className={`adm-filter-pill ${activityDays === days ? 'on' : ''}`}
+                        onClick={() => setActivityDays(days)}
                       >
-                        {STATES.map((state) =>
-                          day.states[state] ? (
-                            <div
-                              key={state}
-                              style={{
-                                flexGrow: day.states[state],
-                                background: STATE_COLOR[state],
-                              }}
-                              title={`${state}: ${minutesText(day.states[state])} min`}
-                            />
-                          ) : null
-                        )}
-                      </div>
-                      <span className="muted ad-small">{day.date.slice(5)}</span>
-                    </div>
+                        {days}d
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="adm-legend">
+                  {STATES.map((state) => (
+                    <span key={state}>
+                      <i style={{ background: STATE_COLOR[state] }} />
+                      {state}
+                    </span>
                   ))}
+                </div>
+
+                {activityByDay.length === 0 ? (
+                  <div className="adm-empty-box">
+                    <Icon name="activity" size={22} />
+                    <p>
+                      No activity recorded yet. Activity appears here while a patient is being monitored.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="adm-stack-wrap">
+                    <div className="adm-stack-chart">
+                      {activityByDay.map((day) => (
+                        <div className="adm-stack-col" key={day.date} title={`${day.date}: ${minutesText(day.total)} min`}>
+                          <span className="adm-stack-total">{minutesText(day.total)}</span>
+                          <div
+                            className="adm-stack"
+                            style={{ height: `${(day.total / maxDayMinutes) * 100}%` }}
+                          >
+                            {STATES.map((state) =>
+                              day.states[state] ? (
+                                <div
+                                  key={state}
+                                  style={{
+                                    flexGrow: day.states[state],
+                                    background: STATE_COLOR[state],
+                                  }}
+                                  title={`${state}: ${minutesText(day.states[state])} min`}
+                                />
+                              ) : null
+                            )}
+                          </div>
+                          <span className="muted ad-small">{day.date.slice(5)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              <section className="glass adm-card">
+                <div className="adm-card-head">
+                  <div>
+                    <h3 className="ad-card-title">State breakdown</h3>
+                    <p className="muted ad-small">Share of total time in last {activityDays} days</p>
+                  </div>
+                  <span className="adm-badge ok">{minutesText(totalActivityMinutes)} min</span>
+                </div>
+
+                <div className="adm-breakdown-list">
+                  {STATES.map((state) => {
+                    const value = stateTotals[state] || 0;
+                    const pct = totalActivityMinutes > 0
+                      ? Math.round((value / totalActivityMinutes) * 100)
+                      : 0;
+                    return (
+                      <div className="adm-breakdown-row" key={state}>
+                        <div className="adm-breakdown-top">
+                          <span className="adm-breakdown-label">
+                            <i style={{ background: STATE_COLOR[state] }} />
+                            {state}
+                          </span>
+                          <span className="muted ad-small">
+                            <b style={{ color: 'var(--text)' }}>{minutesText(value)} min</b> · {pct}%
+                          </span>
+                        </div>
+                        <div className="adm-breakdown-track">
+                          <div
+                            className="adm-breakdown-fill"
+                            style={{
+                              width: `${(value / maxStateMinutes) * 100}%`,
+                              background: STATE_COLOR[state],
+                            }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            </div>
+
+            <section className="glass adm-card">
+              <div className="adm-card-head">
+                <div>
+                  <h3 className="ad-card-title">Patient activity summary</h3>
+                  <p className="muted ad-small">
+                    Last {activityDays} days across {patientActivity.length} patient(s)
+                  </p>
+                </div>
+                <button className="btn btn-sm" onClick={exportActivityCsv} disabled={patientActivity.length === 0}>
+                  Export CSV
+                </button>
+              </div>
+              {patientActivity.length === 0 ? (
+                <div className="adm-empty-box">
+                  <Icon name="users" size={22} />
+                  <p>No patients registered yet.</p>
+                </div>
+              ) : (
+                <div className="ad-table-wrap">
+                  <table className="ad-table">
+                    <thead>
+                      <tr>
+                        <th>Patient</th>
+                        <th>Walking</th>
+                        <th>Sitting</th>
+                        <th>Resting</th>
+                        <th>Lying</th>
+                        <th>Sleeping</th>
+                        <th>Falls</th>
+                        <th>Last fall</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {patientActivity.map((p) => (
+                        <tr key={p.id}>
+                          <td>
+                            <div className="adm-user-cell">
+                              <span className="adm-row-avatar">{initials(p.full_name)}</span>
+                              <div>
+                                <b>{p.full_name}</b>
+                                <p className="muted ad-small">{p.email}</p>
+                              </div>
+                            </div>
+                          </td>
+                          <td>{minutesText(p.walking_min)} min</td>
+                          <td>{minutesText(p.sitting_min)} min</td>
+                          <td>{minutesText(p.resting_min)} min</td>
+                          <td>{minutesText(p.lying_min)} min</td>
+                          <td>{minutesText(p.sleeping_min)} min</td>
+                          <td>
+                            <span className={`adm-badge ${p.falls > 0 ? 'alert' : 'ok'}`}>
+                              <span className="adm-status-dot" />
+                              {p.falls}
+                            </span>
+                          </td>
+                          <td className="muted ad-small">{formatTime(p.last_fall_at)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )}
-            </section>
-
-            <section className="glass adm-card">
-              <h3 className="ad-card-title">Patient summary, last {activityDays} days</h3>
-              <div className="ad-table-wrap">
-                <table className="ad-table">
-                  <thead>
-                    <tr>
-                      <th>Patient</th>
-                      <th>Walking</th>
-                      <th>Sitting</th>
-                      <th>Resting</th>
-                      <th>Lying</th>
-                      <th>Sleeping</th>
-                      <th>Falls</th>
-                      <th>Last fall</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {patientActivity.map((p) => (
-                      <tr key={p.id}>
-                        <td>
-                          <b>{p.full_name}</b>
-                          <p className="muted ad-small">{p.email}</p>
-                        </td>
-                        <td>{minutesText(p.walking_min)} min</td>
-                        <td>{minutesText(p.sitting_min)} min</td>
-                        <td>{minutesText(p.resting_min)} min</td>
-                        <td>{minutesText(p.lying_min)} min</td>
-                        <td>{minutesText(p.sleeping_min)} min</td>
-                        <td>
-                          <span className={`adm-badge ${p.falls > 0 ? 'alert' : 'ok'}`}>{p.falls}</span>
-                        </td>
-                        <td>{formatTime(p.last_fall_at)}</td>
-                      </tr>
-                    ))}
-                    {patientActivity.length === 0 && (
-                      <tr>
-                        <td colSpan="8" className="muted">No patients yet.</td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
             </section>
           </>
         )}
 
         {/* ---------- FALL ALERTS ---------- */}
         {section === 'falls' && (
-          <section className="glass adm-card">
-            <h3 className="ad-card-title">Fall alerts, newest first</h3>
-            <FallTable rows={falls} />
-          </section>
+          <>
+            <div className="adm-fall-summary">
+              <div className="glass adm-mini-stat">
+                <div className="adm-tile blue"><Icon name="activity" size={20} /></div>
+                <div>
+                  <strong>{falls.length}</strong>
+                  <span>Total alerts recorded</span>
+                </div>
+              </div>
+              <div className="glass adm-mini-stat">
+                <div className="adm-tile rose"><Icon name="alert" size={20} /></div>
+                <div>
+                  <strong>{openFallsCount}</strong>
+                  <span>Open / awaiting review</span>
+                </div>
+              </div>
+              <div className="glass adm-mini-stat">
+                <div className="adm-tile mint"><Icon name="shield" size={20} /></div>
+                <div>
+                  <strong>{acknowledgedFallsCount}</strong>
+                  <span>Acknowledged</span>
+                </div>
+              </div>
+            </div>
+
+            <section className="glass adm-card">
+              <div className="adm-card-head">
+                <div>
+                  <h3 className="ad-card-title">Fall alert history</h3>
+                  <p className="muted ad-small">
+                    Showing {visibleFalls.length} of {falls.length} events, newest first
+                  </p>
+                </div>
+                <button className="btn btn-sm" onClick={exportFallsCsv} disabled={visibleFalls.length === 0}>
+                  Export CSV
+                </button>
+              </div>
+
+              <div className="adm-toolbar">
+                <div className="adm-search">
+                  <Icon name="search" size={16} />
+                  <input
+                    placeholder="Search patient, type, or place"
+                    value={fallSearch}
+                    onChange={(e) => setFallSearch(e.target.value)}
+                  />
+                </div>
+                <div className="adm-filter-pills" role="tablist" aria-label="Filter falls by status">
+                  {[
+                    { id: 'all', label: 'All' },
+                    { id: 'open', label: 'Open' },
+                    { id: 'acknowledged', label: 'Acknowledged' },
+                  ].map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={`adm-filter-pill ${fallFilter === item.id ? 'on' : ''}`}
+                      onClick={() => setFallFilter(item.id)}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <FallTable
+                rows={visibleFalls}
+                emptyText={
+                  falls.length === 0
+                    ? 'No fall alerts recorded yet.'
+                    : 'No fall alerts match your current search or filter.'
+                }
+              />
+            </section>
+          </>
         )}
 
         {/* ---------- SETTINGS ---------- */}
         {section === 'settings' && (
-          <section className="glass adm-card adm-setting">
-            <div>
-              <h3 className="ad-card-title">Public registration</h3>
-              <p className="muted ad-small">
-                When on, anyone can create a Caregiver or Patient account from the Register page.
-                When off, the Register page refuses new accounts. Administrators can still create
-                users from the Users section at any time.
-              </p>
-              <p className="ad-small" style={{ marginTop: 8 }}>
-                Currently{' '}
-                <b>{settings.public_registration ? 'on' : 'off'}</b>
-              </p>
-            </div>
-            <button
-              className={`adm-switch ${settings.public_registration ? 'on' : ''}`}
-              onClick={toggleRegistration}
-              disabled={busy}
-              aria-pressed={settings.public_registration}
-              aria-label="Toggle public registration"
-            >
-              <span className="adm-knob" />
-            </button>
-          </section>
+          <div className="adm-settings-grid">
+            <section className="glass adm-card" style={{ marginBottom: 0 }}>
+              <div className="adm-card-head">
+                <div>
+                  <h3 className="ad-card-title">Access control</h3>
+                  <p className="muted ad-small">Manage how new accounts can join SafeMotion AI</p>
+                </div>
+                <span className={`adm-badge ${settings.public_registration ? 'ok' : 'off'}`}>
+                  {settings.public_registration ? 'Open' : 'Restricted'}
+                </span>
+              </div>
+
+              <div className="adm-setting-row">
+                <div className="adm-setting-main">
+                  <div className="adm-tile blue"><Icon name="users" size={20} /></div>
+                  <div>
+                    <b style={{ display: 'block', marginBottom: 4 }}>Public registration</b>
+                    <p className="muted ad-small">
+                      When enabled, anyone can create a Caregiver or Patient account from the Register page.
+                      When disabled, only administrators can create new users from the Users section.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  className={`adm-switch ${settings.public_registration ? 'on' : ''}`}
+                  onClick={toggleRegistration}
+                  disabled={busy}
+                  aria-pressed={settings.public_registration}
+                  aria-label="Toggle public registration"
+                  style={{ flexShrink: 0 }}
+                >
+                  <span className="adm-knob" />
+                </button>
+              </div>
+            </section>
+
+            <section className="glass adm-card" style={{ marginBottom: 0 }}>
+              <div className="adm-card-head">
+                <div>
+                  <h3 className="ad-card-title">System status</h3>
+                  <p className="muted ad-small">Live configuration summary</p>
+                </div>
+              </div>
+              <div className="adm-setting-info">
+                <div className="adm-info-row">
+                  <span>Auto-refresh interval</span>
+                  <b>{REFRESH_MS / 1000}s</b>
+                </div>
+                <div className="adm-info-row">
+                  <span>Total accounts</span>
+                  <b>{users.length}</b>
+                </div>
+                <div className="adm-info-row">
+                  <span>Caregiver assignments</span>
+                  <b>{assignments.length}</b>
+                </div>
+                <div className="adm-info-row">
+                  <span>Tracked fall alerts</span>
+                  <b>{falls.length}</b>
+                </div>
+              </div>
+            </section>
+          </div>
         )}
 
         {/* ---------- PROFILE ---------- */}
         {section === 'profile' && (
           <div className="adm-profile-grid">
-            <section className="glass adm-card">
-              <div className="adm-avatar">{initials(user.full_name)}</div>
-              <h3 className="ad-card-title">{user.full_name}</h3>
-              <p className="muted">{user.email}</p>
-              <span className="adm-badge ok">Administrator</span>
-              <div className="adm-kv" style={{ marginTop: 18 }}>
-                <div><span>Account ID</span><b>{user.id}</b></div>
-                <div><span>Role</span><b>{user.role}</b></div>
+            <section className="glass adm-profile-card">
+              <div className="adm-profile-banner" />
+              <div className="adm-profile-body">
+                <div className="adm-avatar">{initials(user.full_name)}</div>
+                <h3 className="ad-card-title" style={{ marginBottom: 2 }}>{user.full_name}</h3>
+                <p className="muted ad-small" style={{ marginBottom: 12 }}>{user.email}</p>
+                <span className="adm-badge ok">
+                  <span className="adm-status-dot" /> Administrator
+                </span>
+
+                <div className="adm-profile-meta">
+                  <div><span>Account ID</span><b>#{user.id}</b></div>
+                  <div><span>Role</span><b style={{ textTransform: 'capitalize' }}>{user.role}</b></div>
+                  <div><span>Status</span><b style={{ color: 'var(--ok)' }}>Active</b></div>
+                </div>
               </div>
             </section>
 
-            <section className="glass adm-card">
-              <h3 className="ad-card-title">Change password</h3>
+            <section className="glass adm-card" style={{ marginBottom: 0 }}>
+              <div className="adm-card-head">
+                <div>
+                  <h3 className="ad-card-title">Security &amp; password</h3>
+                  <p className="muted ad-small">Update your administrator password (min. 8 characters)</p>
+                </div>
+                <div className="adm-tile lavender" style={{ width: 40, height: 40 }}>
+                  <Icon name="lock" size={18} />
+                </div>
+              </div>
               <form onSubmit={changeOwnPassword}>
                 <div className="field">
                   <label htmlFor="pw-new">New password</label>
-                  <input
-                    id="pw-new"
-                    type="password"
-                    placeholder="Min. 8 characters"
-                    value={pwForm.password}
-                    onChange={(e) => setPwForm({ ...pwForm, password: e.target.value })}
-                    required
-                  />
+                  <div className="auth-pw-wrap">
+                    <input
+                      id="pw-new"
+                      type={showPw ? 'text' : 'password'}
+                      placeholder="Min. 8 characters"
+                      autoComplete="new-password"
+                      value={pwForm.password}
+                      onChange={(e) => setPwForm({ ...pwForm, password: e.target.value })}
+                      required
+                    />
+                    <button
+                      type="button"
+                      className="auth-pw-toggle"
+                      onClick={() => setShowPw((v) => !v)}
+                      aria-label={showPw ? 'Hide password' : 'Show password'}
+                    >
+                      {showPw ? 'Hide' : 'Show'}
+                    </button>
+                  </div>
                 </div>
                 <div className="field">
                   <label htmlFor="pw-confirm">Confirm new password</label>
                   <input
                     id="pw-confirm"
-                    type="password"
+                    type={showPw ? 'text' : 'password'}
+                    placeholder="Re-enter new password"
+                    autoComplete="new-password"
                     value={pwForm.confirm}
                     onChange={(e) => setPwForm({ ...pwForm, confirm: e.target.value })}
                     required
                   />
                 </div>
                 <button className="btn btn-primary" type="submit" disabled={busy}>
-                  Update password
+                  {busy ? 'Updating…' : 'Update password'}
                 </button>
               </form>
             </section>

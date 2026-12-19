@@ -33,19 +33,22 @@ def _user_from_token(token: str | None):
 
     try:
         payload = decode_token(token)
-    except jwt.PyJWTError:
+        user_id = int(payload["sub"])
+    except (jwt.PyJWTError, KeyError, TypeError, ValueError):
         return None
 
     conn = get_connection()
     try:
         row = conn.execute(
-            "SELECT id, role FROM users WHERE id = ?",
-            (int(payload["sub"]),),
+            "SELECT id, role, is_active FROM users WHERE id = ?",
+            (user_id,),
         ).fetchone()
     finally:
         conn.close()
 
-    return dict(row) if row else None
+    if row is None or not row["is_active"]:
+        return None
+    return {"id": row["id"], "role": row["role"]}
 
 
 def _allowed_patient(user: dict, requested_id):
